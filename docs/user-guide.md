@@ -16,7 +16,7 @@ placeholder names "Alex Example" and `vault.home.example`; use your own.
 7. [Add more devices, including your phone](#7-add-more-devices-including-your-phone)
 8. [Day to day: status, history, undoing a bad save](#8-day-to-day-status-history-undoing-a-bad-save)
 9. [Moving from the old Docker server in the vault repo](#moving-from-the-old-docker-server-in-the-vault-repo)
-10. [Away from home](#10-away-from-home)
+10. [Away from home](#10-away-from-home) (through a VPN, or directly on the internet)
 11. [Updating the server](#11-updating-the-server)
 12. [Troubleshooting](#12-troubleshooting)
 13. [Differences between Linux, macOS and Windows](#13-differences-between-linux-macos-and-windows)
@@ -533,14 +533,83 @@ join each device with a new link (section 7). Each one merges its own copy.
 
 The server is reachable where its address is, which is usually only your
 home network. Devices that leave home keep working with their own copy and
-sync again when they are back. To sync away from home, use a VPN into your
-home network (many routers have one built in, or use WireGuard or Tailscale)
-and add the VPN address of the server computer to `VAULT_SERVER_HOSTS`, then
-restart the server: it makes a new certificate for the extra address, with
-the same fingerprint, so devices keep working.
+sync again when they are back. To sync away from home there are two ways.
+Pick the first unless you have a reason not to.
 
-Do not forward port 8443 on your router to the internet unless you know you
-want that; the server is built for a home network.
+### 10.1 Through a VPN (recommended)
+
+Use a VPN into your home network (many routers have one built in, or use
+WireGuard or Tailscale). Nobody on the internet can reach the server at
+all, so there is nothing for strangers to attack.
+
+1. Set up the VPN so that your laptop and phone can reach the server
+   computer while away.
+2. Add the server computer's VPN address (for example `100.64.0.20` with
+   Tailscale) to `VAULT_SERVER_HOSTS`, keeping the home address, and
+   restart the server. It makes a new certificate for the extra address
+   with the **same fingerprint**, so joined devices keep working.
+3. Make a new join link (`vault cloud link`) and join devices with it, so
+   they learn the new address.
+
+### 10.2 Directly on the internet
+
+You can also run the server on a computer that anyone on the internet can
+reach: a rented server (VPS), or your home computer with port 8443 forwarded
+on the router. Your vault stays safe either way: the server only holds
+encrypted files, every request needs a device token, the admin key or a
+one-time join ticket (each 256 random bits, far too many to guess), and
+devices check the server by its fingerprint. What strangers **can** do is
+knock on the door. These steps keep that harmless.
+
+1. **Run the newest version** (section 11). Since the version after 0.3.1:
+   - a stranger who opens hundreds of connections and says nothing can no
+     longer lock your devices out: each new connection takes the place of
+     the oldest one that has not shown a token;
+   - IPv6 addresses are counted by their /64 network, since one computer
+     can use a whole /64;
+   - every refused key, token or join ticket is logged with the address
+     it came from (at most one line per address every 10 seconds), for
+     fail2ban below;
+   - the server keeps at most 1000 vaults (`VAULT_SERVER_MAX_VAULTS`), so a
+     stolen device, which knows the admin key, cannot fill the disk.
+2. **Use the Linux service (4A)** if you can. It runs as its own user with
+   no access to the rest of the computer. In Docker (4B), keep the
+   `read_only`, `cap_drop` and `no-new-privileges` lines in `compose.yaml`.
+3. **Put the public name or address in `VAULT_SERVER_HOSTS`** (for
+   example `vault.example.com`), restart, and join devices with a new
+   link. A name of your own needs no public certificate: devices trust the
+   server's own authority by its fingerprint.
+4. **Open only port 8443** in the firewall. Keep SSH on keys only. With
+   `ufw`: `sudo ufw default deny incoming`, `sudo ufw allow 8443/tcp`,
+   `sudo ufw allow OpenSSH`, `sudo ufw enable`.
+5. **Ban addresses that keep guessing, with fail2ban** (Linux service):
+
+   ```sh
+   sudo apt install fail2ban            # Arch: sudo pacman -S fail2ban
+   sudo install -m 644 contrib/fail2ban/vault-server.conf /etc/fail2ban/filter.d/
+   sudo install -m 644 contrib/fail2ban/vault-server.local /etc/fail2ban/jail.d/
+   sudo systemctl enable --now fail2ban
+   sudo fail2ban-client status vault-server
+   ```
+
+   (From a package, the two files are in `/usr/share/doc/vault-server/fail2ban/`.)
+   Five refusals in ten minutes ban the address for a day. Your home network
+   is left out in `ignoreip`; add your VPN's range there too. In Docker, also
+   uncomment `chain = DOCKER-USER` in `vault-server.local`.
+6. **Turn on backups** (section 9) to a place off the server, so a lost or
+   broken server costs you nothing.
+7. **Check now and then:** `sudo journalctl -u vault-server --since today |
+   grep refused` shows who knocked, and `vault-server status` shows every
+   vault and device. Remove a lost device at once (`vault cloud remove ID`
+   on another device).
+
+What the server still shows to anyone: that a Secret Vault server runs
+there, and its version (`https://ADDRESS:8443/v1`). Clients use that to
+check they can talk to it.
+
+A very large flood from many addresses at once is beyond any single
+program; a hosting provider's DDoS protection handles that. Your devices
+keep their own full copy and sync again when it is over.
 
 ## 11. Updating the server
 
@@ -563,6 +632,9 @@ Your vaults, devices and the fingerprint stay.
 | `this join link was used already or has expired` | Make a new link; each works once, for ten minutes |
 | `vault-server status` says `no server data` | Point it at the data folder: `VAULT_SERVER_DATA=/var/lib/vault-server` (and run as the `vault-server` user) |
 | The service does not start | `journalctl -u vault-server -n 50` shows why |
+| `refused request from ADDRESS: wrong device token` in the log | A device that was removed, or someone guessing. If the address is yours, join that device again with a new link; otherwise fail2ban (section 10.2) bans it |
+| `this server keeps at most 1000 vaults` | Raise `VAULT_SERVER_MAX_VAULTS` in `/etc/vault-server/env` (or `compose.yaml`) and restart, after checking `vault-server status` for vaults you do not know |
+| `vault-server status` shows a device "last seen" an hour ago although it just synced | Normal: the time is written at most once an hour per device |
 
 ## 13. Differences between Linux, macOS and Windows
 

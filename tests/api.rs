@@ -773,6 +773,7 @@ fn tight() -> Limits {
         handshake: Duration::from_secs(2),
         first_request: Duration::from_millis(700),
         idle: Duration::from_millis(1500),
+        mailboxes: 1000,
     }
 }
 
@@ -795,9 +796,12 @@ async fn silent_and_half_sent_connections_are_closed() {
 }
 
 #[tokio::test]
-async fn one_address_cannot_take_every_place_and_places_come_back() {
+async fn silent_connections_cannot_lock_out_a_real_request() {
+    // Long timeouts, so only being pushed out can close the silent ones.
     let t = start_with(Limits {
-        first_request: Duration::from_secs(3),
+        handshake: Duration::from_secs(30),
+        first_request: Duration::from_secs(30),
+        idle: Duration::from_secs(30),
         ..tight()
     })
     .await;
@@ -805,17 +809,61 @@ async fn one_address_cannot_take_every_place_and_places_come_back() {
     for _ in 0..tight().per_address {
         held.push(silent(&t).await.unwrap());
     }
-    // The next is turned away at once (closed before or just after the handshake).
-    match silent(&t).await {
-        Err(_) => {}
-        Ok(mut c) => assert!(closed_within(&mut c, Duration::from_secs(1)).await),
-    }
-    // Once the quiet ones are timed out, a real request gets through again.
-    for c in &mut held {
-        assert!(closed_within(c, Duration::from_secs(10)).await);
-    }
-    let r = t.client.get(format!("{}/v1", t.base)).send().await.unwrap();
+    // Every place for this address is taken, yet a real request gets through
+    // at once: it takes the place of the oldest silent connection.
+    let r = tokio::time::timeout(
+        Duration::from_secs(5),
+        t.client.get(format!("{}/v1", t.base)).send(),
+    )
+    .await
+    .expect("answered while the silent ones are held")
+    .unwrap();
     assert_eq!(r.status(), 200);
+    assert!(
+        closed_within(&mut held[0], Duration::from_secs(5)).await,
+        "the oldest silent connection was pushed out"
+    );
+}
+
+#[tokio::test]
+async fn the_vault_count_is_limited() {
+    let t = start_with(Limits {
+        mailboxes: 2,
+        ..Limits::default()
+    })
+    .await;
+    t.create(None).await;
+    t.create(None).await;
+    let r = t
+        .call(
+            Method::POST,
+            &random_hex(16),
+            Some(&random_token()),
+            &[("x-admin-key", ADMIN_KEY)],
+            None,
+        )
+        .await;
+    assert_eq!(r.status(), 507);
+}
+
+#[tokio::test]
+async fn watchers_cannot_send_big_messages() {
+    let t = start().await;
+    let (id, token, _) = t.create(None).await;
+    let mut ws = t.watch(&id, &token).await;
+    assert!(ws.next().await.is_some(), "the first notice");
+    let _ = ws.send(Message::text("x".repeat(64 * 1024))).await;
+    // The server closes the socket instead of taking it in.
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "the oversized message ended the socket");
 }
 
 #[tokio::test]

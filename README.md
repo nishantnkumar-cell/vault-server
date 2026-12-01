@@ -33,6 +33,8 @@ Dropbox.
 - [How it works](docs/how-it-works.md): the protocol, the crypto, what the
   server can and cannot see.
 - [Release notes](docs/release-notes.md)
+- [Security assessment](docs/security-assessment.md): what was checked for
+  running it on the internet, what was fixed, what is left.
 
 Quick start with Docker:
 

@@ -8,6 +8,9 @@
 # Where to listen (default: every address, port 8443).
 #VAULT_SERVER_LISTEN=0.0.0.0:8443
 #
+# How many vaults (shared collections included) the server keeps at most.
+#VAULT_SERVER_MAX_VAULTS=1000
+#
 # Use this admin key instead of the one in /var/lib/vault-server/admin-key.
 # Keep this file readable by root only.
 #ADMIN_KEY=

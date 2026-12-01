@@ -120,6 +120,14 @@ impl Store {
             .optional()?)
     }
 
+    /// How many mailboxes there are.
+    pub fn count_mailboxes(&self) -> Result<usize> {
+        let n: i64 = self
+            .db
+            .query_row("SELECT count(*) FROM mailboxes", [], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
     /// Creates an empty mailbox with its first device. None if it exists.
     pub fn create(&mut self, mailbox: &str, token: &str, name: &str) -> Result<Option<String>> {
         let tx = self.db.transaction()?;

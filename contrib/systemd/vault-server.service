@@ -25,6 +25,8 @@ EnvironmentFile=-/etc/vault-server/env
 ExecStart=/usr/local/bin/vault-server serve
 Restart=on-failure
 RestartSec=5s
+# 512 HTTPS connections plus every device's live-update socket.
+LimitNOFILE=8192
 
 StateDirectory=vault-server
 StateDirectoryMode=0700

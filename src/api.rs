@@ -3,6 +3,8 @@
 //! Secret Vault client works with either. See docs/api.md.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,7 +12,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
@@ -30,6 +32,27 @@ pub const MAX_WRITES_PER_MINUTE: usize = 60;
 const BODY_TIME: Duration = Duration::from_secs(120);
 /// Open watch sockets per mailbox.
 pub const MAX_WATCHERS: usize = 32;
+/// Largest message a watcher may send ("ping" is all a client says).
+const MAX_WATCH_MESSAGE: usize = 1024;
+/// How often a watcher is pinged, so a vanished device's socket is noticed.
+const WATCH_PING: Duration = Duration::from_secs(60);
+/// A refused request from one address is logged at most this often.
+const REFUSAL_LOG_EVERY: Duration = Duration::from_secs(10);
+
+/// The connection a request came on, put there by `server::serve`.
+#[derive(Clone, Debug)]
+pub struct Conn {
+    pub peer: IpAddr,
+    /// Set once a device token or the admin key checked out on this
+    /// connection; see `limits::Gate`.
+    pub trusted: Arc<AtomicBool>,
+}
+
+impl Conn {
+    fn trust(&self) {
+        self.trusted.store(true, Ordering::Relaxed);
+    }
+}
 
 /// What watchers of a mailbox hear.
 #[derive(Clone, Debug)]
@@ -43,19 +66,49 @@ pub struct Shared {
     pub store: Mutex<Store>,
     pub admin_key: String,
     pub ca_pem: Option<String>,
+    max_mailboxes: usize,
     hubs: Mutex<HashMap<String, broadcast::Sender<Event>>>,
     writes: Mutex<HashMap<String, VecDeque<Instant>>>,
+    refusals: Mutex<HashMap<IpAddr, Instant>>,
 }
 
 impl Shared {
-    pub fn new(store: Store, admin_key: String, ca_pem: Option<String>) -> Arc<Shared> {
+    pub fn new(
+        store: Store,
+        admin_key: String,
+        ca_pem: Option<String>,
+        max_mailboxes: usize,
+    ) -> Arc<Shared> {
         Arc::new(Shared {
             store: Mutex::new(store),
             admin_key,
             ca_pem,
+            max_mailboxes,
             hubs: Mutex::new(HashMap::new()),
             writes: Mutex::new(HashMap::new()),
+            refusals: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Logs a refused key, token or ticket with the address it came from, in
+    /// the one form fail2ban's filter expects (contrib/fail2ban). At most one
+    /// line per address every few seconds, so a flood cannot fill the log.
+    fn refused(&self, conn: Option<&Conn>, why: &str) -> bool {
+        let Some(c) = conn else { return false };
+        let ip = c.peer.to_canonical();
+        let now = Instant::now();
+        let mut seen = self.refusals.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() > 4096 {
+            seen.retain(|_, t| now.duration_since(*t) < REFUSAL_LOG_EVERY);
+        }
+        match seen.get(&ip) {
+            Some(t) if now.duration_since(*t) < REFUSAL_LOG_EVERY => false,
+            _ => {
+                seen.insert(ip, now);
+                tracing::warn!("refused request from {ip}: {why}");
+                true
+            }
+        }
     }
 
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
@@ -234,40 +287,60 @@ async fn join_page() -> Response {
     )
 }
 
+type ConnExt = Option<Extension<Conn>>;
+
 async fn mailbox(
     st: St,
+    conn: ConnExt,
     Path(id): Path<String>,
     method: Method,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    handle(st, id, String::new(), None, method, headers, body, None).await
+    let conn = conn.map(|Extension(c)| c);
+    handle(
+        st,
+        conn,
+        id,
+        String::new(),
+        None,
+        method,
+        headers,
+        body,
+        None,
+    )
+    .await
 }
 
 async fn mailbox_sub(
     st: St,
+    conn: ConnExt,
     Path((id, sub)): Path<(String, String)>,
     method: Method,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     body: Body,
 ) -> Response {
-    handle(st, id, sub, None, method, headers, body, ws.ok()).await
+    let conn = conn.map(|Extension(c)| c);
+    handle(st, conn, id, sub, None, method, headers, body, ws.ok()).await
 }
 
 async fn mailbox_arg(
     st: St,
+    conn: ConnExt,
     Path((id, sub, arg)): Path<(String, String, String)>,
     method: Method,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    handle(st, id, sub, Some(arg), method, headers, body, None).await
+    let conn = conn.map(|Extension(c)| c);
+    handle(st, conn, id, sub, Some(arg), method, headers, body, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn handle(
     State(s): St,
+    conn: Option<Conn>,
     id: String,
     sub: String,
     arg: Option<String>,
@@ -294,10 +367,15 @@ async fn handle(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         if !same_secret(given, &s.admin_key) {
+            s.refused(conn.as_ref(), "wrong admin key");
             return text(StatusCode::FORBIDDEN, "wrong admin key");
+        }
+        if let Some(c) = &conn {
+            c.trust();
         }
     }
     let Some(token) = bearer(&headers) else {
+        s.refused(conn.as_ref(), "missing or malformed token");
         return text(StatusCode::UNAUTHORIZED, "missing or malformed token");
     };
 
@@ -310,6 +388,20 @@ async fn handle(
         if exists {
             return text(StatusCode::CONFLICT, "mailbox already exists");
         }
+        match s.store().count_mailboxes() {
+            Ok(n) if n >= s.max_mailboxes => {
+                tracing::warn!("refused a new vault: this server keeps at most {n} vaults");
+                return text(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    &format!(
+                        "this server keeps at most {} vaults; ask its owner",
+                        s.max_mailboxes
+                    ),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => return server_error(e),
+        }
         return match s.store().create(&id, &token, &device_name(&headers)) {
             Ok(Some(dev)) => json(StatusCode::CREATED, serde_json::json!({ "device": dev })),
             Ok(None) => text(StatusCode::CONFLICT, "mailbox already exists"),
@@ -317,6 +409,7 @@ async fn handle(
         };
     }
     if !exists {
+        s.refused(conn.as_ref(), "unknown mailbox");
         return text(StatusCode::UNAUTHORIZED, "unknown mailbox or wrong token");
     }
 
@@ -330,12 +423,18 @@ async fn handle(
         }
         return match s.store().join(&id, ticket, &token, &device_name(&headers)) {
             Ok(Join::Joined(dev)) => {
+                if let Some(c) = &conn {
+                    c.trust();
+                }
                 json(StatusCode::CREATED, serde_json::json!({ "device": dev }))
             }
-            Ok(Join::BadTicket) => text(
-                StatusCode::UNAUTHORIZED,
-                "this join link was used already or has expired; make a new one",
-            ),
+            Ok(Join::BadTicket) => {
+                s.refused(conn.as_ref(), "used, expired or wrong join ticket");
+                text(
+                    StatusCode::UNAUTHORIZED,
+                    "this join link was used already or has expired; make a new one",
+                )
+            }
             Ok(Join::TooManyDevices) => text(
                 StatusCode::TOO_MANY_REQUESTS,
                 &format!("at most {MAX_DEVICES} devices; remove one first"),
@@ -349,9 +448,15 @@ async fn handle(
     // tells a stranger nothing.
     let me = match s.store().device(&id, &token) {
         Ok(Some(d)) => d,
-        Ok(None) => return text(StatusCode::UNAUTHORIZED, "unknown mailbox or wrong token"),
+        Ok(None) => {
+            s.refused(conn.as_ref(), "wrong device token");
+            return text(StatusCode::UNAUTHORIZED, "unknown mailbox or wrong token");
+        }
         Err(e) => return server_error(e),
     };
+    if let Some(c) = &conn {
+        c.trust();
+    }
     let version = match s.store().version(&id) {
         Ok(Some(v)) => v,
         Ok(None) => return text(StatusCode::UNAUTHORIZED, "unknown mailbox or wrong token"),
@@ -496,7 +601,9 @@ async fn handle(
                 return text(StatusCode::TOO_MANY_REQUESTS, "too many open watchers");
             }
             let rx = hub.subscribe();
-            ws.on_upgrade(move |socket| watch(socket, rx, me, version))
+            ws.max_message_size(MAX_WATCH_MESSAGE)
+                .max_frame_size(MAX_WATCH_MESSAGE)
+                .on_upgrade(move |socket| watch(socket, rx, me, version))
         }
         _ => text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
     }
@@ -514,8 +621,14 @@ async fn watch(mut ws: WebSocket, mut rx: broadcast::Receiver<Event>, me: String
             reason: reason.into(),
         }))
     };
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + WATCH_PING, WATCH_PING);
     loop {
         tokio::select! {
+            // A device that vanished (sleep, lost network) without closing is
+            // found out when this cannot be delivered.
+            _ = ping.tick() => {
+                if ws.send(Message::Ping(Default::default())).await.is_err() { return; }
+            }
             ev = rx.recv() => match ev {
                 Ok(Event::Version(v)) => {
                     let msg = serde_json::json!({ "version": v }).to_string();

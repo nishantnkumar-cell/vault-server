@@ -119,6 +119,27 @@ Restore reads the whole snapshot first, lists the devices, and writes into
 the database only with `--confirm`, in one transaction, into a server that
 has no vaults.
 
+## Limits against strangers
+
+Anyone who can reach the port can open connections, so `src/limits.rs`
+bounds them: 512 at once, 64 per address (IPv4) or per /64 network (IPv6),
+20 seconds for the TLS handshake and for the first request, 2 minutes of
+quiet between requests, 2 minutes for a save to arrive. When the server or
+an address is full, a newcomer pushes out the oldest connection that has not
+yet shown a valid device token or the admin key (`api::Conn::trusted`);
+trusted connections are never pushed out, so a flood of silent connections
+cannot lock devices out. Live-update sockets leave these bounds once
+upgraded; each vault allows 32, with 1 KiB messages and a ping every minute.
+Saves are limited to 60 a minute per vault, unused join tickets to 5 per
+vault, devices to 32 per vault, and vaults to 1000 per server
+(`VAULT_SERVER_MAX_VAULTS`).
+
+Every refusal (wrong admin key, unknown vault, wrong device token, used or
+expired ticket, malformed token) is logged as `refused request from ADDRESS:
+REASON`, at most once per address every 10 seconds, for fail2ban
+(`contrib/fail2ban/`). The answers themselves do not say whether a vault
+exists.
+
 ## What the server sees
 
 When devices sync, from which addresses, the size of each file, device names
@@ -129,7 +150,8 @@ keeps its own full copy.
 ## Checks
 
 - `tests/api.rs`: the Worker's test cases, run over real TLS against the
-  server (20 tests).
+  server (25 tests, including a flood of silent connections, the vault cap
+  and oversized live-update messages).
 - CI job **Works with the vault's own sync client**: builds
   `compat/compat-check.rs` inside the vault repo against `vault-cloud` and runs
   it against this server (fingerprint fetch, create, save and conflict, join

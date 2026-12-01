@@ -12,6 +12,7 @@ use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio_rustls::TlsAcceptor;
 
 use crate::api::{self, Shared};
@@ -169,14 +170,15 @@ impl Running {
 
 /// Answers one connection until it ends or has been quiet too long. A
 /// connection that becomes a WebSocket finishes here and carries on by itself.
-async fn serve<I>(stream: I, app: axum::Router, limits: Limits)
+async fn serve<I>(stream: I, app: axum::Router, limits: Limits, conn: api::Conn, close: Arc<Notify>)
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let activity = Activity::default();
     let seen = activity.clone();
     let inner = TowerToHyperService::new(app);
-    let svc = service_fn(move |req| {
+    let svc = service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+        req.extensions_mut().insert(conn.clone());
         let busy = seen.request();
         let answer = inner.call(req);
         async move {
@@ -202,6 +204,8 @@ where
     loop {
         tokio::select! {
             _ = connection.as_mut() => return,
+            // Pushed out for a newcomer (see limits::Gate).
+            _ = close.notified() => return,
             _ = tokio::time::sleep(tick) => {
                 if activity.expired(&limits) {
                     return; // dropping the connection closes it
@@ -215,7 +219,12 @@ where
 pub async fn start(cfg: &Config) -> Result<Running> {
     let p = prepare(cfg)?;
     let store = Store::open(&db_path(&cfg.data)).context("opening the database")?;
-    let shared = Shared::new(store, p.admin_key.clone(), Some(p.ca_pem.clone()));
+    let shared = Shared::new(
+        store,
+        p.admin_key.clone(),
+        Some(p.ca_pem.clone()),
+        cfg.limits.mailboxes,
+    );
     let app = api::router(shared.clone());
     let acceptor = TlsAcceptor::from(tls::server_config(&tls_dir(&cfg.data))?);
 
@@ -239,25 +248,34 @@ pub async fn start(cfg: &Config) -> Result<Running> {
                     continue;
                 }
             };
-            // No room: close it at once, so that the others stay responsive.
+            // No room (every place is held by a device that showed its token):
+            // close it at once, so that the others stay responsive.
             let Some(place) = gate.enter(peer.ip()) else {
-                tracing::debug!("too many connections; refusing one from {peer}");
+                tracing::warn!("server full of trusted connections; refusing one from {peer}");
                 continue;
             };
             let acceptor = acceptor.clone();
             let app = tls_app.clone();
             tokio::spawn(async move {
-                let _place = place;
-                let stream =
-                    match tokio::time::timeout(limits.handshake, acceptor.accept(tcp)).await {
+                let handshake = tokio::time::timeout(limits.handshake, acceptor.accept(tcp));
+                let stream = tokio::select! {
+                    r = handshake => match r {
                         Ok(Ok(s)) => s,
                         Ok(Err(e)) => {
                             tracing::debug!("TLS handshake with {peer} failed: {e}");
                             return;
                         }
                         Err(_) => return,
-                    };
-                serve(stream, app, limits).await;
+                    },
+                    _ = place.close.notified() => return,
+                };
+                let conn = api::Conn {
+                    peer: peer.ip(),
+                    trusted: place.trusted.clone(),
+                };
+                let close = place.close.clone();
+                serve(stream, app, limits, conn, close).await;
+                drop(place);
             });
         }
     }));
