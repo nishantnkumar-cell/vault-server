@@ -1,4 +1,6 @@
-// Scratch: the real vault client against a vault-server (not committed).
+// The vault's own sync client (vault-cloud) against this server. CI copies
+// this into the vault repo as an example and runs it; see .github/workflows/ci.yml,
+// job "Works with the vault's own sync client". Placeholder names only.
 use std::time::Duration;
 use vault_cloud::*;
 fn main() {

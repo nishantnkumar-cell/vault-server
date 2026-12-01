@@ -64,6 +64,11 @@ enum Cmd {
         /// Also serve plain HTTP on this computer only (127.0.0.1), for tests.
         #[arg(long, env = "VAULT_SERVER_HTTP_LOOPBACK")]
         http_loopback: Option<SocketAddr>,
+        /// How many vaults (shared collections included) this server keeps at
+        /// most. Every joined device knows the admin key, so this stops a
+        /// stolen device from filling the disk with new vaults.
+        #[arg(long, env = "VAULT_SERVER_MAX_VAULTS", default_value_t = 1000)]
+        max_vaults: usize,
     },
     /// Print the address, fingerprint and admin key again.
     Show,
@@ -194,8 +199,12 @@ async fn run(cli: Cli) -> Result<()> {
             let p = server::prepare(&cfg)?;
             print!("{}", server::show(&cfg, &p, true));
         }
-        Cmd::Serve { http_loopback } => {
-            let cfg = config(&cli.common, http_loopback)?;
+        Cmd::Serve {
+            http_loopback,
+            max_vaults,
+        } => {
+            let mut cfg = config(&cli.common, http_loopback)?;
+            cfg.limits.mailboxes = max_vaults;
             let running = server::start(&cfg).await?;
             let p = server::prepare(&cfg)?;
             for line in server::show(&cfg, &p, false).lines() {
@@ -223,6 +232,7 @@ async fn run(cli: Cli) -> Result<()> {
                 );
             }
             print_backup_summary(&cli.common.data);
+            let any = !list.is_empty();
             for m in list {
                 println!(
                     "{}  version {}, {} bytes, saved {}, {} device(s), {} version(s) kept",
@@ -236,6 +246,9 @@ async fn run(cli: Cli) -> Result<()> {
                 for d in store.devices(&m.id)? {
                     println!("    {}  {}  last seen {}", d.id, d.name, when(d.seen));
                 }
+            }
+            if any {
+                println!("\n\"Last seen\" is updated at most once an hour per device.");
             }
         }
         Cmd::Backup { cmd } => backup_cmd(&cli.common, cmd)?,
@@ -528,6 +541,18 @@ async fn shutdown() {
     let _ = ctrl_c.await;
 }
 
+/// Rust ignores SIGPIPE, so `vault-server status | head` panicked with
+/// "Broken pipe" once `head` had read enough. The commands that print go back
+/// to the usual behaviour: end quietly. `serve` keeps ignoring it, so a device
+/// that goes away mid-answer never stops the server.
+fn default_sigpipe() {
+    // SAFETY: resets one signal's disposition to the default before any other
+    // thread prints; no handler of ours is involved.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -537,7 +562,11 @@ async fn main() -> ExitCode {
         .with_target(false)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
-    match run(Cli::parse()).await {
+    let cli = Cli::parse();
+    if !matches!(cli.cmd, Cmd::Serve { .. }) {
+        default_sigpipe();
+    }
+    match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("vault-server: {e:#}");

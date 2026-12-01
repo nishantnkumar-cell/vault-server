@@ -1,0 +1,18 @@
+# fail2ban jail for vault-server (docs/user-guide.md, section 10.2).
+# Install as /etc/fail2ban/jail.d/vault-server.local, then
+#   sudo systemctl restart fail2ban
+#   sudo fail2ban-client status vault-server
+[vault-server]
+enabled  = true
+backend  = systemd
+filter   = vault-server
+port     = 8443
+# Five refusals within ten minutes bans the address for a day. A device of
+# yours with an old token gets refused too, so keep your home network out:
+# put its range (and your VPN's) here.
+maxretry = 5
+findtime = 10m
+bantime  = 1d
+ignoreip = 127.0.0.1/8 ::1 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12
+# Docker: banned addresses must be blocked before Docker's own rules.
+# chain = DOCKER-USER

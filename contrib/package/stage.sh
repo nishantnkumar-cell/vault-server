@@ -22,4 +22,7 @@ install -Dm600 "$here/env" "$dest/etc/vault-server/env"
 for f in README.md docs/user-guide.md docs/how-it-works.md docs/release-notes.md; do
     install -Dm644 "$root/$f" "$dest/usr/share/doc/vault-server/$(basename "$f")"
 done
+for f in vault-server.conf vault-server.local; do
+    install -Dm644 "$root/contrib/fail2ban/$f" "$dest/usr/share/doc/vault-server/fail2ban/$f"
+done
 install -Dm644 "$root/LICENSE.md" "$dest/usr/share/licenses/vault-server/LICENSE.md"

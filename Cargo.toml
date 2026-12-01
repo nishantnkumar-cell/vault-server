@@ -30,6 +30,7 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 hyper = "1"
+libc = "0.2.191"
 
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }

@@ -5,6 +5,43 @@ what differs between Linux, macOS and Windows.
 
 ## Unreleased
 
+### Safer on the internet
+
+This release comes from a security review of the server for running it where
+anyone on the internet can reach it. Nothing was found that lets a stranger
+read, change or delete a vault; these changes make it harder to **disturb**
+the server. Section 10.2 of the user guide is new and walks through running
+it on the internet step by step.
+
+- **Silent connections can no longer lock your devices out.** Before, someone
+  who opened 64 connections from each of 8 addresses and said nothing filled
+  all 512 places for 20 seconds at a time, again and again (tested). Now a
+  new connection takes the place of the oldest one that has not shown a
+  device token or the admin key; connections from your devices are never
+  pushed out.
+- **IPv6 addresses count by their /64 network**, so one computer cannot get
+  around the 64-connections-per-address limit by using many addresses.
+- **Refused keys, tokens and join tickets are logged** with the address,
+  for example `refused request from 203.0.113.7: wrong device token`, at most
+  once per address every 10 seconds. A ready fail2ban filter and jail are in
+  `contrib/fail2ban/` (and in `/usr/share/doc/vault-server/fail2ban/` from a
+  package).
+- **At most 1000 vaults** (shared collections included) by default; change it
+  with `VAULT_SERVER_MAX_VAULTS` or `--max-vaults`. Every joined device knows
+  the admin key, so before this a stolen device could fill the disk.
+- **Live-update sockets** accept messages of at most 1 KiB (they only ever
+  get "ping") instead of 64 MiB, and are pinged every minute so a device that
+  vanished without closing is noticed.
+- The systemd service allows 8192 open files, enough for the connection
+  limit plus every device's live-update socket.
+- `vault-server status` and `history` no longer crash with "Broken pipe"
+  when their output goes into `head` or similar. `status` now says that
+  "last seen" is written at most once an hour.
+
+Nothing to set up for most people. If your server is on the internet, follow
+section 10.2 of the user guide. Linux, macOS and Docker all get the same
+changes; fail2ban is for Linux (also with Docker on Linux).
+
 ### Curve library updated
 
 - The server is now built with the vault's current core library, which uses
