@@ -24,7 +24,7 @@ serde_json = "1.0.154"
 sha2 = "0.11.1"
 subtle = "2.6.1"
 time = "0.3.55"
-vault-core = { git = "https://github.com/nishantnkumar-cell/PasswordVault", rev = "bfa0cb7263a0d5785ac27f84f40ca444a61944ef" }
+vault-core = { git = "https://github.com/nishantnkumar-cell/PasswordVault", rev = "cdc1f3fb1ba6170cc90bab5a5bd823e63387eb7f" }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tracing = "0.1.44"

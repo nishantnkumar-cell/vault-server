@@ -3,6 +3,16 @@
 Newest first. Each release says what is new for you, what you need to do, and
 what differs between Linux, macOS and Windows.
 
+## Unreleased
+
+### Curve library updated
+
+- The server is now built with the vault's current core library, which uses
+  curve25519-dalek 5.1 instead of 4.1.3 (RUSTSEC-2026-0620: wrong results in
+  its AVX-512 code). Builds with a stable compiler, which includes every
+  release, never used that code, so nothing changes for you. The weekly
+  security audit passes again.
+
 ## 0.3.1 (2026-11-25): connection limits
 
 ### Connections are limited
