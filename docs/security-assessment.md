@@ -34,7 +34,7 @@ connections open. That and the smaller ones are fixed in the release after
 | Area | Finding |
 |---|---|
 | Secrets | Device tokens, join tickets and the admin key are 256 random bits each; guessing one is not feasible. Tokens and tickets are stored only as SHA-256, so a copy of the database does not let anyone in. The admin key is compared in constant time |
-| Encryption in transit | TLS 1.3 only, hybrid post-quantum key exchange X25519MLKEM768 preferred (checked with OpenSSL 4.1). Devices pin the server's own authority by fingerprint, so a public certificate is not needed and a fake server is refused |
+| Encryption in transit | TLS 1.3 only, hybrid post-quantum key exchange X25519MLKEM768 preferred (checked with OpenSSL 4.1); since then it is the only one (release notes, Unreleased). Devices pin the server's own authority by fingerprint, so a public certificate is not needed and a fake server is refused |
 | What leaks | The answers do not say whether a vault exists ("unknown mailbox or wrong token" for both). The server sees sizes, times, device names and addresses, never content |
 | Join links | One use, ten minutes, at most 5 unused per vault |
 | Input | Ids and tokens are checked against strict formats before any database call; all SQL uses parameters; device names are cut to 64 characters with control characters removed |

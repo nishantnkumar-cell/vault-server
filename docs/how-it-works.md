@@ -11,7 +11,7 @@ Clients cannot tell the two apart except by the `server` field of `GET /`.
 | --- | --- | --- |
 | API | `src/api.rs` | The HTTP and WebSocket calls, limits and answers of API 1 |
 | Storage | `src/store.rs` | One SQLite file: mailboxes, file versions, device token hashes, join ticket hashes |
-| TLS | `src/tls.rs` | Own certificate authority, server certificate, TLS 1.3 with X25519MLKEM768 preferred |
+| TLS | `src/tls.rs` | Own certificate authority, server certificate, TLS 1.3 with X25519MLKEM768 only |
 | Server | `src/server.rs` | Data folder, keys, listeners |
 | Command | `src/main.rs` | `init`, `serve`, `show`, `status`, `history`, `restore` |
 
@@ -76,7 +76,7 @@ owner drop devices removed since (see the vault's security review of
 | --- | --- |
 | Vault file and items | Sealed by the vault itself with a 256-bit key (XChaCha20-Poly1305); the server never has the key |
 | Shared collections | X-Wing (ML-KEM-768 + X25519) per member, in the vault |
-| Connection | TLS 1.3 only. Key exchange preference: **X25519MLKEM768**, then X25519, then P-256 (aws-lc-rs). The test `prefers_post_quantum_key_exchange` checks both a hybrid client and a classical one |
+| Connection | TLS 1.3 only. Key exchange: **X25519MLKEM768** only, no classical fallback (aws-lc-rs). The tests `speaks_only_post_quantum_key_exchange`, `refuses_classical_key_exchange` and `refuses_tls_1_2` check a hybrid client gets it and classical and TLS 1.2 clients are refused; CI checks the Docker image and the package with `examples/tls-probe.rs` |
 | Server identity | Own CA (EC P-256) pinned by fingerprint: base64url SHA-256 of its DER, 43 characters |
 
 Signatures (the certificates) only need to hold at the moment of connecting,
@@ -84,10 +84,11 @@ so a future quantum computer cannot use them to read recorded traffic; the
 key exchange is what needed to change, and it has. ML-DSA certificates can
 follow when rustls supports them.
 
-The vault apps today build their TLS with rustls and `ring`, which has no
-ML-KEM, so they connect with X25519. A small change in the vault repo
-(rustls with aws-lc-rs in `vault-cloud` and `vault-mobile`) moves them to the
-hybrid; nothing on the server side changes for that.
+The vault apps used to build their TLS with rustls and `ring`, which has no
+ML-KEM, so they connected with X25519. Since the vault's post-quantum TLS
+change (vault pull request #160) they use aws-lc-rs and offer only
+X25519MLKEM768, and this server accepts nothing else, so vault versions from
+before that change are refused: update the devices before the server.
 
 ## Backups
 
