@@ -211,7 +211,7 @@ async fn run(cli: Cli) -> Result<()> {
                 tracing::info!("{line}");
             }
             tracing::info!(
-                "listening on {} (TLS 1.3, post-quantum key exchange X25519MLKEM768 preferred)",
+                "listening on {} (TLS 1.3, post-quantum key exchange X25519MLKEM768 only)",
                 running.https
             );
             if let Some(h) = running.http {

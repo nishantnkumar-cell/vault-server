@@ -266,37 +266,98 @@ async fn serves_its_certificate_authority_with_the_pinned_fingerprint() {
 }
 
 #[tokio::test]
-async fn prefers_post_quantum_key_exchange() {
+async fn speaks_only_post_quantum_key_exchange() {
     let t = start().await;
-    for (provider, want) in [
-        // A client that offers the hybrid group gets it.
-        (
-            vault_server::tls::provider(),
-            rustls::NamedGroup::X25519MLKEM768,
-        ),
-        // The vault's clients before they move to ML-KEM (rustls with ring,
-        // X25519 first) still connect.
-        (
-            rustls::crypto::ring::default_provider(),
-            rustls::NamedGroup::X25519,
-        ),
+    // A client like the vault's (aws-lc-rs, X25519MLKEM768 only) gets the
+    // hybrid over TLS 1.3.
+    let cfg = Arc::new(tls_client(&t.ca, vault_server::tls::provider()));
+    let tcp = tokio::net::TcpStream::connect(t.run.https).await.unwrap();
+    let conn = tokio_rustls::TlsConnector::from(cfg)
+        .connect("localhost".try_into().unwrap(), tcp)
+        .await
+        .unwrap();
+    let (_, session) = conn.get_ref();
+    assert_eq!(
+        session.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_3)
+    );
+    assert_eq!(
+        session.negotiated_key_exchange_group().unwrap().name(),
+        rustls::NamedGroup::X25519MLKEM768
+    );
+    // A client that offers the hybrid among classical groups gets it too.
+    let cfg = Arc::new(tls_client(
+        &t.ca,
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ));
+    let tcp = tokio::net::TcpStream::connect(t.run.https).await.unwrap();
+    let conn = tokio_rustls::TlsConnector::from(cfg)
+        .connect("localhost".try_into().unwrap(), tcp)
+        .await
+        .unwrap();
+    assert_eq!(
+        conn.get_ref()
+            .1
+            .negotiated_key_exchange_group()
+            .unwrap()
+            .name(),
+        rustls::NamedGroup::X25519MLKEM768
+    );
+}
+
+#[tokio::test]
+async fn refuses_classical_key_exchange() {
+    let t = start().await;
+    let mut classical = rustls::crypto::aws_lc_rs::default_provider();
+    classical.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+    ];
+    for provider in [
+        // The vault's clients before their post-quantum TLS change: rustls
+        // with ring, which has no ML-KEM.
+        rustls::crypto::ring::default_provider(),
+        classical,
     ] {
         let cfg = Arc::new(tls_client(&t.ca, provider));
         let tcp = tokio::net::TcpStream::connect(t.run.https).await.unwrap();
-        let conn = tokio_rustls::TlsConnector::from(cfg)
+        let Err(e) = tokio_rustls::TlsConnector::from(cfg)
             .connect("localhost".try_into().unwrap(), tcp)
             .await
-            .unwrap();
-        let (_, session) = conn.get_ref();
+        else {
+            panic!("a classical client must be refused");
+        };
+        let e = e
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<rustls::Error>())
+            .unwrap_or_else(|| panic!("not a TLS error: {e}"));
         assert_eq!(
-            session.protocol_version(),
-            Some(rustls::ProtocolVersion::TLSv1_3)
-        );
-        assert_eq!(
-            session.negotiated_key_exchange_group().unwrap().name(),
-            want
+            e,
+            &rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure)
         );
     }
+}
+
+#[tokio::test]
+async fn refuses_tls_1_2() {
+    let t = start().await;
+    let cfg = Arc::new(
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .unwrap()
+        .with_root_certificates(roots(&t.ca))
+        .with_no_client_auth(),
+    );
+    let tcp = tokio::net::TcpStream::connect(t.run.https).await.unwrap();
+    assert!(
+        tokio_rustls::TlsConnector::from(cfg)
+            .connect("localhost".try_into().unwrap(), tcp)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

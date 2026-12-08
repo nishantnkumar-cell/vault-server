@@ -6,9 +6,11 @@
 //! (base64url SHA-256 of its DER), exactly as with the Docker server in the
 //! vault repo, so a join link made by either works the same.
 //!
-//! Key exchange prefers the hybrid X25519MLKEM768 (X25519 plus ML-KEM-768),
-//! so recorded traffic stays safe against a future quantum computer. Clients
-//! that only know X25519 or P-256 still connect.
+//! TLS 1.3 only, and the hybrid X25519MLKEM768 (X25519 plus ML-KEM-768) is
+//! the only key exchange, so recorded traffic stays safe against a future
+//! quantum computer. Clients that only know X25519 or P-256 are refused
+//! (every Secret Vault client offers the hybrid since its post-quantum TLS
+//! change).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -118,18 +120,18 @@ pub fn ca_fingerprint(dir: &Path) -> Result<String> {
     Ok(fingerprint(der.as_ref()))
 }
 
-/// The crypto this server uses: aws-lc-rs, key exchange in this order.
+/// The crypto this server uses: aws-lc-rs, with X25519MLKEM768 as the only
+/// key exchange (no classical fallback) and TLS 1.3 cipher suites only.
 pub fn provider() -> CryptoProvider {
     let mut p = aws_lc_rs::default_provider();
-    p.kx_groups = vec![
-        kx_group::X25519MLKEM768,
-        kx_group::X25519,
-        kx_group::SECP256R1,
-    ];
+    p.kx_groups = vec![kx_group::X25519MLKEM768];
+    p.cipher_suites
+        .retain(|s| s.version() == &rustls::version::TLS13);
     p
 }
 
 /// TLS 1.3 only: every Secret Vault client uses rustls, which has it.
+/// Starting fails rather than serve anything but post-quantum key exchange.
 pub fn server_config(dir: &Path) -> Result<Arc<ServerConfig>> {
     let mut chain: Vec<CertificateDer<'static>> =
         CertificateDer::pem_file_iter(dir.join("server.crt"))?.collect::<Result<_, _>>()?;
@@ -140,10 +142,32 @@ pub fn server_config(dir: &Path) -> Result<Arc<ServerConfig>> {
         .with_no_client_auth()
         .with_single_cert(chain, key)?;
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    if cfg.crypto_provider().kx_groups.first().map(|g| g.name())
-        != Some(rustls::NamedGroup::X25519MLKEM768)
-    {
+    let groups: Vec<_> = cfg
+        .crypto_provider()
+        .kx_groups
+        .iter()
+        .map(|g| g.name())
+        .collect();
+    if groups != [rustls::NamedGroup::X25519MLKEM768] {
         bail!("post-quantum key exchange is not available in this build");
     }
     Ok(Arc::new(cfg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offers_only_the_hybrid_group_and_tls_1_3() {
+        let p = provider();
+        let groups: Vec<_> = p.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups, [rustls::NamedGroup::X25519MLKEM768]);
+        assert!(!p.cipher_suites.is_empty());
+        assert!(
+            p.cipher_suites
+                .iter()
+                .all(|s| s.version() == &rustls::version::TLS13)
+        );
+    }
 }

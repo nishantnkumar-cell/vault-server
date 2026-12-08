@@ -60,9 +60,13 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build -t vault-server:ci .
+      # curl's OpenSSL on the runner has no ML-KEM, so the checks connect
+      # with examples/tls-probe.rs (the vault's own TLS settings).
+      - run: cargo build --locked --example tls-probe
       - name: serves TLS with its own authority and keeps it across a restart
         run: |
           set -eu
+          probe() { target/debug/examples/tls-probe ca.pem https://localhost:8443/; }
           docker volume create vsdata
           run() { docker run -d --name vs -p 8443:8443 -e VAULT_SERVER_HOSTS=localhost -v vsdata:/data --read-only --cap-drop ALL vault-server:ci; }
           run
@@ -70,12 +74,15 @@ jobs:
           docker exec vs vault-server show | tee show.txt
           fp=$(awk '/fingerprint:/{print $2}' show.txt)
           docker cp vs:/data/tls/ca.pem ca.pem
-          for i in $(seq 30); do curl -sf --cacert ca.pem https://localhost:8443/ && break; sleep 1; done
+          for i in $(seq 30); do probe && break; sleep 1; done
+          probe | grep -q 'TLSv1_3, X25519MLKEM768'
+          # Classical key exchange only (old clients) is refused.
+          ! curl -sf --cacert ca.pem --curves X25519:P-256 https://localhost:8443/
           got=$(openssl x509 -in ca.pem -outform der | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
           test "$fp" = "$got"
           docker rm -f vs
           run
-          for i in $(seq 30); do curl -sf --cacert ca.pem https://localhost:8443/ && break; sleep 1; done
+          for i in $(seq 30); do probe && break; sleep 1; done
           test "$(docker exec vs vault-server show | awk '/fingerprint:/{print $2}')" = "$fp"
           docker logs vs
 
@@ -99,7 +106,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libtss2-dev libudev-dev libhidapi-dev libdbus-1-dev pkg-config
       - name: Build the server and the client check
         run: |
-          cargo build --locked
+          cargo build --locked --bins --example tls-probe
           mkdir -p vault/crates/vault-cloud/examples
           cp compat/compat-check.rs vault/crates/vault-cloud/examples/
           (cd vault && cargo build -p vault-cloud --example compat-check)
@@ -109,7 +116,7 @@ jobs:
           d=$(mktemp -d)
           ./target/debug/vault-server --data "$d" --hosts localhost init > /dev/null
           ./target/debug/vault-server --data "$d" --listen 127.0.0.1:8443 serve &
-          for i in $(seq 30); do curl -sfk https://localhost:8443/ >/dev/null && break; sleep 1; done
+          for i in $(seq 30); do ./target/debug/examples/tls-probe "$d/tls/ca.pem" https://localhost:8443/ && break; sleep 1; done
           fp=$(./target/debug/vault-server --data "$d" show | awk '/fingerprint:/{print $2}')
           vault/target/debug/examples/compat-check https://localhost:8443 "$fp" "$(cat "$d/admin-key")"
 
@@ -123,6 +130,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
+      - run: cargo build --release --locked --example tls-probe
       - run: contrib/deb/build.sh
       - name: Install, start, check, remove
         run: |
@@ -141,7 +149,8 @@ jobs:
           echo 'VAULT_SERVER_HOSTS=localhost' | sudo tee -a /etc/vault-server/env
           sudo systemctl enable --now vault-server
           for i in $(seq 30); do sudo test -f /var/lib/vault-server/tls/ca.pem && break; sleep 1; done
-          for i in $(seq 30); do curl -sf --cacert <(sudo cat /var/lib/vault-server/tls/ca.pem) https://localhost:8443/ && break; sleep 1; done
+          sudo cat /var/lib/vault-server/tls/ca.pem > ca.pem
+          for i in $(seq 30); do target/release/examples/tls-probe ca.pem https://localhost:8443/ && break; sleep 1; done
           sudo systemctl is-active vault-server
           # Upgrading in place keeps the data and restarts the server.
           sudo apt-get install -y --reinstall "./$deb"

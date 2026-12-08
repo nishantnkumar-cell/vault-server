@@ -5,6 +5,28 @@ what differs between Linux, macOS and Windows.
 
 ## Unreleased
 
+### Post-quantum connections only
+
+- The server now speaks **only** TLS 1.3 with the hybrid key exchange
+  X25519MLKEM768 (X25519 plus ML-KEM-768). Before, it preferred the hybrid
+  but still let a device connect with plain X25519 or P-256, and every
+  Secret Vault version so far did exactly that, because its TLS library had
+  no ML-KEM. Anyone recording that traffic could have opened it later with a
+  quantum computer. Now there is no classical fallback.
+- **Before you update the server, update Secret Vault on every computer and
+  phone** to a version with post-quantum cloud sync
+  ([vault pull request #160](https://github.com/nishantnkumar-cell/PasswordVault/pull/160)).
+  Older vault versions can't connect to this server: their sync stops with a
+  connection error until they are updated. The new vault versions also work
+  with older servers, so update the devices first.
+- The log line at start now says `post-quantum key exchange X25519MLKEM768
+  only`.
+- `curl` and browsers whose TLS library has no ML-KEM (for example the
+  OpenSSL 3.0 in Ubuntu 24.04) can no longer open the server's address. Use
+  OpenSSL 3.5 or later, or a current browser. See section 12 of the user
+  guide.
+- Same on Linux, macOS and Docker.
+
 ### Safer on the internet
 
 This release comes from a security review of the server for running it where
