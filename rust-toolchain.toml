@@ -1,0 +1,7 @@
+# The Rust version CI and local rustup builds use. Bump it here; Dependabot
+# opens a pull request for it, and contrib/ci/check-pins.sh fails CI if the
+# Dockerfile's builder image is not pinned by digest.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
