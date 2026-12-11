@@ -24,6 +24,15 @@ jobs:
         with:
           command: check
 
+  pins:
+    # Docker base images are pinned by digest; this fails if one is not.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: contrib/ci/check-pins.sh
+
   linux:
     name: Linux build and tests
     runs-on: ubuntu-24.04
@@ -32,6 +41,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup component add rustfmt clippy
+      # The version in rust-toolchain.toml, not whatever the runner has.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
@@ -49,6 +60,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The version in rust-toolchain.toml, not whatever the runner has.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked
 
@@ -91,6 +104,8 @@ jobs:
           persist-credentials: false
           repository: nishantnkumar-cell/PasswordVault
           path: vault
+      # The version in rust-toolchain.toml, not whatever the runner has.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
@@ -121,6 +136,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The version in rust-toolchain.toml, not whatever the runner has.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: contrib/deb/build.sh
