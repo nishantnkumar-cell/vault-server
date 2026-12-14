@@ -340,6 +340,8 @@ async fn speaks_only_post_quantum_key_exchange() {
 }
 
 #[tokio::test]
+// rustls deprecates ring for having no ML-KEM, which is why it is used here.
+#[allow(deprecated)]
 async fn refuses_classical_key_exchange() {
     let t = start().await;
     let mut classical = rustls::crypto::aws_lc_rs::default_provider();
