@@ -294,7 +294,11 @@ curl -k https://192.168.1.20:8443/
 
 It prints `{"api":1,…,"server":"vault-server",…}`. (`-k` skips the certificate
 check for this test; Secret Vault checks the fingerprint instead.) If it
-hangs or says `Connection refused`, check the firewall and the address.
+hangs or says `Connection refused`, check the firewall and the address. If it
+says `handshake failure` (`curl: (35)`), the network is fine: the server
+speaks only post-quantum TLS, and that curl's OpenSSL is older than 3.5 (for
+example Ubuntu 24.04's). Try from another computer, or open the address in a
+current browser.
 
 ## 6. Connect your first computer
 
@@ -621,11 +625,17 @@ keep their own full copy and sync again when it is over.
 
 Your vaults, devices and the fingerprint stay.
 
+Before updating to a version that speaks only post-quantum TLS (see the
+release notes), update Secret Vault on every computer and phone first; older
+vault versions cannot connect to it.
+
 ## 12. Troubleshooting
 
 | What you see | What to do |
 |---|---|
 | `vault cloud setup` says the fingerprint does not match | Copy it again from `show`. If it still differs, something else answers on that address: check the address |
+| `this server does not support post-quantum encryption` | The device needs the hybrid X25519MLKEM768 key exchange, and something answering on that address does not have it: an old vault-server (update it, section 11), or a proxy on the network in between |
+| Sync stopped on one device right after updating the server, with a TLS or `handshake` error | That device runs a Secret Vault version from before post-quantum cloud sync, which this server refuses. Update Secret Vault on it |
 | `could not reach the server` | Check section 5 (firewall), that the server runs (`systemctl status vault-server` or `docker compose ps`), and that the device is on the home network |
 | `the certificate is not valid for` the address | Add that name or address to `VAULT_SERVER_HOSTS` and restart the server |
 | `wrong admin key` | Copy it again from `show` (it is also in the file `admin-key` in the data folder) |

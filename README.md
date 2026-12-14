@@ -11,8 +11,9 @@ Android use the same protocol and will work with it when those apps resume.)
 - **End-to-end encrypted.** The server only ever holds each vault's
   encrypted file. It never sees a master password, a key or an item.
 - **Post-quantum connections.** TLS 1.3 with the hybrid key exchange
-  X25519 + ML-KEM-768 (X25519MLKEM768), so recorded traffic stays safe
-  against a future quantum computer.
+  X25519 + ML-KEM-768 (X25519MLKEM768) and nothing else, so recorded traffic
+  stays safe against a future quantum computer. Needs a Secret Vault version
+  with post-quantum cloud sync on every device.
 - **No account, no cost.** It makes its own certificate authority; devices
   pin it by a fingerprint in the join link or QR code.
 - **Version history.** The last 20 versions of each vault file (up to 30
