@@ -34,11 +34,15 @@ no home folders and a system-call filter.
 Tokens are base64url, 256 bits. `Authorization: Bearer <token>` is a device
 token unless said otherwise. Every answer has `Cache-Control: no-store`.
 
+Anyone without valid credentials gets the same answer to every request: an
+empty `404`, whether the path exists or not. It names no software, version or
+vault. (The TLS handshake still shows the certificate, with the host names it
+was made for.)
+
 | Call | Does |
 | --- | --- |
-| `GET /` | `{"service":"secret-vault-sync","api":1,"revision":2,"server":"vault-server","version":"…"}` |
-| `GET /ca.pem` | The server's own certificate authority, no token needed |
-| `GET /join` | A page telling someone who opened a join link in a browser what to do |
+| `GET /` | With `X-Admin-Key` only: `{"service":"secret-vault-sync","api":1,"revision":3,"server":"vault-server","version":"…"}` |
+| `GET /ca.pem?fp=<fingerprint>` | The server's own certificate authority, to someone who already has its fingerprint (join links carry it) |
 | `POST /v1/m/<id>` | Create an empty mailbox. `X-Admin-Key`; the bearer token becomes the first device's; `X-Device-Name` |
 | `GET` or `HEAD /v1/m/<id>` | The file with `ETag: "<version>"`; 204 while empty; 304 for `If-None-Match` |
 | `PUT /v1/m/<id>` | Save. `If-Match: "<version>"` required (428); 412 with the current ETag when another device saved first |

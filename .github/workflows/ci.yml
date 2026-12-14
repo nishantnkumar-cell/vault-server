@@ -90,7 +90,7 @@ jobs:
           for i in $(seq 30); do probe && break; sleep 1; done
           probe | grep -q 'TLSv1_3, X25519MLKEM768'
           # Classical key exchange only (old clients) is refused.
-          ! curl -sf --cacert ca.pem --curves X25519:P-256 https://localhost:8443/
+          ! curl -s --cacert ca.pem --curves X25519:P-256 https://localhost:8443/
           got=$(openssl x509 -in ca.pem -outform der | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
           test "$fp" = "$got"
           docker rm -f vs
