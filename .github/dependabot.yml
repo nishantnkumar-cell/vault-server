@@ -1,10 +1,20 @@
 # Weekly update pull requests, so a library or action with a fixed
 # vulnerability (or a changed pin) is noticed, not forgotten. Actions in
 # .github/workflows are pinned to commit SHAs; Dependabot updates the SHA and
-# the version comment together.
+# the version comment together. Docker base images (pinned by digest in the
+# Dockerfile) and the Rust version (rust-toolchain.toml) are covered too. This
+# repo has no Gradle or npm projects.
 version: 2
 updates:
   - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: rust-toolchain
     directory: /
     schedule:
       interval: weekly
