@@ -217,29 +217,59 @@ fn etag(r: &reqwest::Response) -> String {
 // ---- the server ----
 
 #[tokio::test]
-async fn says_what_it_is() {
+async fn says_what_it_is_to_the_owner_only() {
     let t = start().await;
-    let r = t.client.get(format!("{}/", t.base)).send().await.unwrap();
+    let r = t
+        .client
+        .get(format!("{}/", t.base))
+        .header("x-admin-key", ADMIN_KEY)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.headers()["cache-control"], "no-store");
     let v: serde_json::Value = r.json().await.unwrap();
     assert_eq!(v["service"], "secret-vault-sync");
-    assert_eq!(v["api"], 1);
-    assert_eq!(v["revision"], 2);
+    assert_eq!(v["revision"], 3);
     assert_eq!(v["server"], "vault-server");
-    let page = t
-        .client
-        .get(format!("{}/join", t.base))
-        .send()
-        .await
-        .unwrap();
-    assert!(page.text().await.unwrap().contains("Join a Secret Vault"));
-    let nope = t
-        .client
-        .get(format!("{}/nope", t.base))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(nope.status(), 404);
+}
+
+#[tokio::test]
+async fn a_stranger_gets_the_same_empty_answer_to_everything() {
+    let t = start().await;
+    let (id, _, _) = t.create(Some(bytes(10, 1))).await;
+    let other = random_hex(16);
+    // One of each kind of thing a stranger might ask (fewer than the limiter
+    // allows from one address before it stops listening).
+    let asked = [
+        (Method::GET, "/".to_owned()),
+        (Method::POST, "/v1".to_owned()),
+        (Method::GET, "/join".to_owned()),
+        (Method::DELETE, "/nope".to_owned()),
+        (Method::GET, "/ca.pem".to_owned()),
+        (Method::GET, "/ca.pem?fp=wrong".to_owned()),
+        (Method::GET, "/v1/m/NOT-HEX".to_owned()),
+        (Method::GET, format!("/v1/m/{id}")),
+        (Method::POST, format!("/v1/m/{id}")),
+        (Method::OPTIONS, format!("/v1/m/{id}/devices")),
+        (Method::GET, format!("/v1/m/{id}/watch")),
+        (Method::GET, format!("/v1/m/{other}")),
+        (Method::GET, "/v1/m/%ff".to_owned()),
+    ];
+    for (method, path) in asked {
+        let what = format!("{method} {path}");
+        let r = t
+            .client
+            .request(method, format!("{}{path}", t.base))
+            .header("x-admin-key", "wrong")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 404, "{what}");
+        let mut names: Vec<_> = r.headers().keys().map(|k| k.as_str().to_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["cache-control", "content-length", "date"], "{what}");
+        assert_eq!(r.bytes().await.unwrap().len(), 0, "{what}");
+    }
 }
 
 #[tokio::test]
@@ -247,7 +277,11 @@ async fn serves_its_certificate_authority_with_the_pinned_fingerprint() {
     let t = start().await;
     let pem = t
         .client
-        .get(format!("{}/ca.pem", t.base))
+        .get(format!(
+            "{}/ca.pem?fp={}",
+            t.base,
+            vault_server::util::fingerprint(t.ca.as_ref())
+        ))
         .send()
         .await
         .unwrap()
@@ -306,6 +340,8 @@ async fn speaks_only_post_quantum_key_exchange() {
 }
 
 #[tokio::test]
+// rustls deprecates ring for having no ML-KEM, which is why it is used here.
+#[allow(deprecated)]
 async fn refuses_classical_key_exchange() {
     let t = start().await;
     let mut classical = rustls::crypto::aws_lc_rs::default_provider();
@@ -385,7 +421,7 @@ async fn create_needs_the_admin_key() {
     let t = start().await;
     let (id, tok) = (random_hex(16), random_token());
     let r = t.call(Method::POST, &id, Some(&tok), &[], None).await;
-    assert_eq!(r.status(), 403);
+    assert_eq!(r.status(), 404);
     let r = t
         .call(
             Method::POST,
@@ -395,7 +431,7 @@ async fn create_needs_the_admin_key() {
             None,
         )
         .await;
-    assert_eq!(r.status(), 403);
+    assert_eq!(r.status(), 404);
 }
 
 #[tokio::test]
@@ -415,11 +451,11 @@ async fn starts_empty_and_refuses_a_second_create_and_bad_ids_or_tokens() {
         )
         .await;
     assert_eq!(again.status(), 409);
-    assert_eq!(t.get("NOT-HEX", &token).await.status(), 400);
-    assert_eq!(t.get(&id, "short").await.status(), 401);
+    assert_eq!(t.get("NOT-HEX", &token).await.status(), 404);
+    assert_eq!(t.get(&id, "short").await.status(), 404);
     assert_eq!(
         t.call(Method::GET, &id, None, &[], None).await.status(),
-        401
+        404
     );
 }
 
@@ -456,8 +492,8 @@ async fn answers_a_wrong_token_and_an_unknown_mailbox_the_same_way() {
     let (id, _, _) = t.create(Some(bytes(10, 1))).await;
     let a = t.get(&id, &random_token()).await;
     let b = t.get(&random_hex(16), &random_token()).await;
-    assert_eq!(a.status(), 401);
-    assert_eq!(b.status(), 401);
+    assert_eq!(a.status(), 404);
+    assert_eq!(b.status(), 404);
     assert_eq!(a.text().await.unwrap(), b.text().await.unwrap());
 }
 
@@ -644,12 +680,9 @@ async fn refuses_a_used_made_up_or_missing_ticket() {
         }
     };
     assert_eq!(join(Some(ticket.to_owned())).await, StatusCode::CREATED);
-    assert_eq!(
-        join(Some(ticket.to_owned())).await,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(join(Some(random_token())).await, StatusCode::UNAUTHORIZED);
-    assert_eq!(join(None).await, StatusCode::BAD_REQUEST);
+    assert_eq!(join(Some(ticket.to_owned())).await, StatusCode::NOT_FOUND);
+    assert_eq!(join(Some(random_token())).await, StatusCode::NOT_FOUND);
+    assert_eq!(join(None).await, StatusCode::NOT_FOUND);
     // Only a device can ask for a ticket.
     let r = t
         .call(
@@ -660,7 +693,7 @@ async fn refuses_a_used_made_up_or_missing_ticket() {
             None,
         )
         .await;
-    assert_eq!(r.status(), 401);
+    assert_eq!(r.status(), 404);
 }
 
 #[tokio::test]
@@ -716,7 +749,7 @@ async fn removing_a_device_locks_it_out() {
         )
         .await;
     assert_eq!(r.status(), 204);
-    assert_eq!(t.get(&id, &phone).await.status(), 401);
+    assert_eq!(t.get(&id, &phone).await.status(), 404);
     assert_eq!(t.get(&id, &token).await.status(), 200);
     let r = t
         .call(
@@ -736,7 +769,7 @@ async fn delete_removes_the_mailbox() {
     let (id, token, _) = t.create(Some(bytes(10, 1))).await;
     let r = t.call(Method::DELETE, &id, Some(&token), &[], None).await;
     assert_eq!(r.status(), 204);
-    assert_eq!(t.get(&id, &token).await.status(), 401);
+    assert_eq!(t.get(&id, &token).await.status(), 404);
 }
 
 // ---- watching for changes ----
@@ -800,7 +833,7 @@ async fn needs_a_websocket_upgrade_and_a_valid_token() {
             None,
         )
         .await;
-    assert_eq!(r.status(), 401);
+    assert_eq!(r.status(), 404);
 }
 
 // ---- strangers cannot use up the server ----
@@ -879,7 +912,7 @@ async fn silent_connections_cannot_lock_out_a_real_request() {
     .await
     .expect("answered while the silent ones are held")
     .unwrap();
-    assert_eq!(r.status(), 200);
+    assert_eq!(r.status(), 404);
     assert!(
         closed_within(&mut held[0], Duration::from_secs(5)).await,
         "the oldest silent connection was pushed out"

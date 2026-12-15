@@ -5,7 +5,7 @@
 //!     cargo run --example tls-probe -- CA.pem https://localhost:8443/
 //!
 //! Prints the agreed TLS version and key exchange and the first line of the
-//! answer to `GET /`; exits non-zero unless that answer is 200.
+//! answer to `GET /`; exits non-zero unless that answer is the empty 404 a stranger gets.
 
 use std::sync::Arc;
 
@@ -55,8 +55,8 @@ async fn main() -> anyhow::Result<()> {
     let first = first.lines().next().unwrap_or_default();
     println!("{first}");
     anyhow::ensure!(
-        first.starts_with("HTTP/1.1 200"),
-        "the server did not answer 200"
+        first.starts_with("HTTP/1.1 404"),
+        "the server did not give a stranger its empty 404"
     );
     Ok(())
 }

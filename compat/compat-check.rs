@@ -8,7 +8,6 @@ fn main() {
     let (server, fp, admin) = (&a[1], &a[2], &a[3]);
     let ca = OwnCa::fetch(server, fp).expect("fetch ca");
     let s = Server::with_ca(server, Some(ca.pem())).unwrap();
-    println!("info: {:?}", s.info().unwrap());
     let mb = random_mailbox().unwrap();
     let tok = random_token().unwrap();
     let dev = s.create(&mb, admin, &tok, "Alex laptop").unwrap();

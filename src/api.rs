@@ -10,20 +10,23 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::rejection::PathRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::any;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
 use tokio::sync::broadcast;
 
 use crate::store::{Join, MAX_DEVICES, Save, Store};
-use crate::util::{is_hex, is_token, same_secret};
+use crate::util::{fingerprint, is_hex, is_token, same_secret};
 
 /// Bumped when the API gains something clients may check for. 2 = `/ca.pem`,
 /// matching the Worker's revision.
-pub const REVISION: u32 = 2;
+pub const REVISION: u32 = 3;
 /// Largest vault file accepted.
 pub const MAX_FILE: usize = 4 * 1024 * 1024;
 /// Saves per mailbox per minute before 429.
@@ -224,31 +227,39 @@ fn device_name(h: &HeaderMap) -> String {
     }
 }
 
-const JOIN_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Join a Secret Vault</title>
-<body style="font:16px/1.5 system-ui,sans-serif;max-width:36em;margin:2em auto;padding:0 1em">
-<h1>Join a Secret Vault</h1>
-<p>This link adds a device to a vault's cloud sync. Open it with Secret Vault instead of a browser:</p>
-<ul><li>Desktop app: <b>Sync</b> &rarr; <b>Join with a link</b>, and paste it.</li>
-<li>Command line: <code>vault cloud join '&lt;the link&gt;'</code></li>
-<li>iPhone or iPad: <b>Settings</b> &rarr; <b>Cloud Sync</b> &rarr; <b>Join</b>, or scan the QR code.</li></ul>
-<p>The link works once and for ten minutes. It holds no password or key: you still unlock with your master password.</p>
-</body>"#;
-
 pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
-        .route("/", get(info))
-        .route("/v1", get(info))
-        .route("/ca.pem", get(ca_pem))
-        .route("/join", get(join_page))
+        .route("/", any(info))
+        .route("/v1", any(info))
+        .route("/ca.pem", any(ca_pem))
         .route("/v1/m/{id}", any(mailbox))
         .route("/v1/m/{id}/{sub}", any(mailbox_sub))
         .route("/v1/m/{id}/{sub}/{arg}", any(mailbox_arg))
-        .fallback(|| async { text(StatusCode::NOT_FOUND, "not found") })
+        .fallback(|| async { deny() })
         .with_state(shared)
 }
 
-async fn info() -> Response {
+/// The one answer to anyone without valid credentials, whatever they asked:
+/// it says nothing about what this server is.
+fn deny() -> Response {
+    no_store(StatusCode::NOT_FOUND.into_response())
+}
+
+/// Name and version, for the owner only (the admin key).
+async fn info(State(s): St, conn: ConnExt, method: Method, headers: HeaderMap) -> Response {
+    let conn = conn.map(|Extension(c)| c);
+    let given = headers.get("x-admin-key").and_then(|v| v.to_str().ok());
+    if let Some(given) = given
+        && !same_secret(given, &s.admin_key)
+    {
+        s.refused(conn.as_ref(), "wrong admin key");
+    }
+    if method != Method::GET || !given.is_some_and(|g| same_secret(g, &s.admin_key)) {
+        return deny();
+    }
+    if let Some(c) = &conn {
+        c.trust();
+    }
     json(
         StatusCode::OK,
         serde_json::json!({
@@ -261,30 +272,26 @@ async fn info() -> Response {
     )
 }
 
-async fn ca_pem(State(s): St) -> Response {
-    match &s.ca_pem {
-        Some(p) => no_store(
+/// The server's own authority, for a device that already holds its
+/// fingerprint (`/ca.pem?fp=...`, from a join link or `vault-server show`).
+async fn ca_pem(State(s): St, method: Method, RawQuery(query): RawQuery) -> Response {
+    let Some(p) = &s.ca_pem else {
+        return deny();
+    };
+    let asked = query.as_deref().and_then(|q| q.strip_prefix("fp="));
+    let ours = CertificateDer::from_pem_slice(p.as_bytes())
+        .ok()
+        .map(|der| fingerprint(der.as_ref()));
+    match (method, asked, ours) {
+        (Method::GET, Some(asked), Some(ours)) if same_secret(asked, &ours) => no_store(
             (
                 [(header::CONTENT_TYPE, "application/x-pem-file")],
                 p.clone(),
             )
                 .into_response(),
         ),
-        None => text(
-            StatusCode::NOT_FOUND,
-            "this server uses a public certificate",
-        ),
+        _ => deny(),
     }
-}
-
-async fn join_page() -> Response {
-    no_store(
-        (
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            JOIN_PAGE,
-        )
-            .into_response(),
-    )
 }
 
 type ConnExt = Option<Extension<Conn>>;
@@ -292,11 +299,14 @@ type ConnExt = Option<Extension<Conn>>;
 async fn mailbox(
     st: St,
     conn: ConnExt,
-    Path(id): Path<String>,
+    path: Result<Path<String>, PathRejection>,
     method: Method,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let Ok(Path(id)) = path else {
+        return deny();
+    };
     let conn = conn.map(|Extension(c)| c);
     handle(
         st,
@@ -315,12 +325,15 @@ async fn mailbox(
 async fn mailbox_sub(
     st: St,
     conn: ConnExt,
-    Path((id, sub)): Path<(String, String)>,
+    path: Result<Path<(String, String)>, PathRejection>,
     method: Method,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     body: Body,
 ) -> Response {
+    let Ok(Path((id, sub))) = path else {
+        return deny();
+    };
     let conn = conn.map(|Extension(c)| c);
     handle(st, conn, id, sub, None, method, headers, body, ws.ok()).await
 }
@@ -328,11 +341,14 @@ async fn mailbox_sub(
 async fn mailbox_arg(
     st: St,
     conn: ConnExt,
-    Path((id, sub, arg)): Path<(String, String, String)>,
+    path: Result<Path<(String, String, String)>, PathRejection>,
     method: Method,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let Ok(Path((id, sub, arg))) = path else {
+        return deny();
+    };
     let conn = conn.map(|Extension(c)| c);
     handle(st, conn, id, sub, Some(arg), method, headers, body, None).await
 }
@@ -350,16 +366,13 @@ async fn handle(
     ws: Option<WebSocketUpgrade>,
 ) -> Response {
     if !matches!(sub.as_str(), "" | "tickets" | "join" | "devices" | "watch") {
-        return text(StatusCode::NOT_FOUND, "not found");
+        return deny();
     }
     if arg.is_some() && sub != "devices" {
-        return text(StatusCode::NOT_FOUND, "not found");
+        return deny();
     }
     if !is_hex(&id, 32) {
-        return text(
-            StatusCode::BAD_REQUEST,
-            "mailbox id must be 32 lowercase hex characters",
-        );
+        return deny();
     }
     if method == Method::POST && sub.is_empty() {
         let given = headers
@@ -368,7 +381,7 @@ async fn handle(
             .unwrap_or("");
         if !same_secret(given, &s.admin_key) {
             s.refused(conn.as_ref(), "wrong admin key");
-            return text(StatusCode::FORBIDDEN, "wrong admin key");
+            return deny();
         }
         if let Some(c) = &conn {
             c.trust();
@@ -376,7 +389,7 @@ async fn handle(
     }
     let Some(token) = bearer(&headers) else {
         s.refused(conn.as_ref(), "missing or malformed token");
-        return text(StatusCode::UNAUTHORIZED, "missing or malformed token");
+        return deny();
     };
 
     let exists = match s.store().version(&id) {
@@ -410,7 +423,7 @@ async fn handle(
     }
     if !exists {
         s.refused(conn.as_ref(), "unknown mailbox");
-        return text(StatusCode::UNAUTHORIZED, "unknown mailbox or wrong token");
+        return deny();
     }
 
     if method == Method::POST && sub == "join" {
@@ -419,7 +432,7 @@ async fn handle(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         if !is_token(ticket) {
-            return text(StatusCode::BAD_REQUEST, "X-Ticket is missing or malformed");
+            return deny();
         }
         return match s.store().join(&id, ticket, &token, &device_name(&headers)) {
             Ok(Join::Joined(dev)) => {
@@ -430,10 +443,7 @@ async fn handle(
             }
             Ok(Join::BadTicket) => {
                 s.refused(conn.as_ref(), "used, expired or wrong join ticket");
-                text(
-                    StatusCode::UNAUTHORIZED,
-                    "this join link was used already or has expired; make a new one",
-                )
+                deny()
             }
             Ok(Join::TooManyDevices) => text(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -450,7 +460,7 @@ async fn handle(
         Ok(Some(d)) => d,
         Ok(None) => {
             s.refused(conn.as_ref(), "wrong device token");
-            return text(StatusCode::UNAUTHORIZED, "unknown mailbox or wrong token");
+            return deny();
         }
         Err(e) => return server_error(e),
     };

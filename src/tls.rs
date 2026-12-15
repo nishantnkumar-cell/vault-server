@@ -66,7 +66,7 @@ pub fn ensure_ca(dir: &Path) -> Result<bool> {
     let kp = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     let mut p = CertificateParams::default();
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, "Secret Vault sync server (own CA)");
+    dn.push(DnType::CommonName, "private CA");
     p.distinguished_name = dn;
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
